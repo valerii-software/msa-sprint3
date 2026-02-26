@@ -1,0 +1,80 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_WITH_LEGEND()
+LAYOUT_LEFT_RIGHT()
+
+title NovaMarket - Контейнерная диаграмма (C2) с CQRS-сервисом истории заказов
+
+Person(buyer, "Покупатель", "Просматривает каталог, оформляет заказы, просматривает историю покупок")
+Person(seller, "Продавец", "Управляет товарами, обрабатывает заказы")
+
+System_Boundary(novamarket, "NovaMarket Platform") {
+
+    Container(api_gw, "API Gateway", "NGINX", "Маршрутизация запросов, rate limiting")
+
+    Container(user_svc, "User Service", "Kotlin, Spring Boot", "Регистрация, аутентификация, профили пользователей")
+    Container(catalog_svc, "Product Catalog Service", "Kotlin, Spring Boot", "Каталог товаров, категории, поиск, фильтрация, отзывы")
+    Container(cart_svc, "Cart Service", "Kotlin, Spring Boot", "Управление корзиной покупателя")
+    Container(order_svc, "Order Service", "Kotlin, Spring Boot", "Жизненный цикл заказа (запись), создание и обновление статусов")
+    Container(inventory_svc, "Inventory Service", "Kotlin, Spring Boot", "Остатки на складе, резервирование товаров")
+    Container(payment_svc, "Payment Service", "Kotlin, Spring Boot", "Обработка платежей, возвраты, привязка карт")
+    Container(delivery_svc, "Delivery Service", "Kotlin, Spring Boot", "Заявки на доставку, отслеживание трек-номеров")
+    Container(notification_svc, "Notification Service", "Kotlin, Spring Boot", "Push/email-уведомления покупателям и продавцам")
+
+    Container(order_history_svc, "Order History Service (CQRS Read Side)", "Kotlin, Spring Boot", "Денормализованное представление истории заказов для быстрого чтения. Агрегирует данные из событий: состав заказа, статус, оплата, доставка, товары")
+
+    ContainerQueue(kafka, "Apache Kafka", "Message Broker", "Брокер сообщений для событийного взаимодействия между сервисами")
+
+    ContainerDb(catalog_db, "Catalog DB", "PostgreSQL", "Товары, категории, отзывы")
+    ContainerDb(cart_db, "Cart DB", "Redis", "Корзины покупателей")
+    ContainerDb(order_db, "Order DB", "PostgreSQL", "Заказы (write model)")
+    ContainerDb(inventory_db, "Inventory DB", "PostgreSQL", "Остатки, резервы")
+    ContainerDb(payment_db, "Payment DB", "PostgreSQL", "Транзакции, привязанные карты")
+    ContainerDb(user_db, "User DB", "PostgreSQL", "Пользователи, профили")
+    ContainerDb(order_history_db, "Order History DB", "PostgreSQL", "Денормализованная read-модель истории заказов")
+}
+
+System_Ext(payment_gw, "Платежный шлюз", "Внешний сервис обработки платежей")
+System_Ext(logistics, "Логистический провайдер", "Внешний сервис доставки")
+
+' Синхронные связи (HTTP/REST)
+Rel(buyer, api_gw, "Использует", "HTTPS")
+Rel(seller, api_gw, "Использует", "HTTPS")
+
+Rel(api_gw, user_svc, "Проксирует", "HTTP")
+Rel(api_gw, catalog_svc, "Проксирует", "HTTP")
+Rel(api_gw, cart_svc, "Проксирует", "HTTP")
+Rel(api_gw, order_svc, "Проксирует запись", "HTTP")
+Rel(api_gw, order_history_svc, "Проксирует чтение истории заказов", "HTTP")
+
+' Связи сервисов с БД
+Rel(catalog_svc, catalog_db, "Читает/пишет")
+Rel(cart_svc, cart_db, "Читает/пишет")
+Rel(order_svc, order_db, "Пишет")
+Rel(inventory_svc, inventory_db, "Читает/пишет")
+Rel(payment_svc, payment_db, "Читает/пишет")
+Rel(user_svc, user_db, "Читает/пишет")
+Rel(order_history_svc, order_history_db, "Читает/пишет")
+
+' Внешние интеграции
+Rel(payment_svc, payment_gw, "Обрабатывает платежи", "HTTPS")
+Rel(delivery_svc, logistics, "Создает заявки на доставку", "HTTPS")
+
+' Событийные связи (Kafka) - публикация
+Rel(order_svc, kafka, "Публикует: OrderCreated, OrderConfirmed, OrderCancelled", "Kafka")
+Rel(inventory_svc, kafka, "Публикует: ItemsReserved, ItemsReservationFailed, ItemsReleased", "Kafka")
+Rel(payment_svc, kafka, "Публикует: PaymentSucceeded, PaymentFailed, RefundSucceeded", "Kafka")
+Rel(delivery_svc, kafka, "Публикует: DeliveryRequested, DeliveryStatusUpdated, DeliveryCreationFailed", "Kafka")
+
+' Событийные связи (Kafka) - потребление
+Rel(kafka, order_svc, "Потребляет: ItemsReserved, ItemsReservationFailed, PaymentSucceeded, PaymentFailed, RefundSucceeded, ItemsReleased, DeliveryCreationFailed", "Kafka")
+Rel(kafka, inventory_svc, "Потребляет: OrderCreated, PaymentFailed, RefundSucceeded", "Kafka")
+Rel(kafka, payment_svc, "Потребляет: ItemsReserved, DeliveryCreationFailed", "Kafka")
+Rel(kafka, delivery_svc, "Потребляет: OrderConfirmed", "Kafka")
+Rel(kafka, notification_svc, "Потребляет: OrderCreated, OrderConfirmed, OrderCancelled, PaymentSucceeded, PaymentFailed, DeliveryRequested, DeliveryStatusUpdated", "Kafka")
+Rel(kafka, catalog_svc, "Потребляет: ItemsReserved, ItemsReleased", "Kafka")
+
+Rel(kafka, order_history_svc, "Потребляет: OrderCreated, OrderConfirmed, OrderCancelled, PaymentSucceeded, RefundSucceeded, DeliveryRequested, DeliveryStatusUpdated, ItemsReserved", "Kafka")
+
+@enduml
