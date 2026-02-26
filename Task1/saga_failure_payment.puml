@@ -1,0 +1,58 @@
+@startuml
+title Saga оформления заказа - Ошибка оплаты
+
+actor "Покупатель" as Buyer
+participant "API Gateway (NGINX)" as GW
+participant "Order Service" as OS
+participant "Kafka" as K
+participant "Inventory Service" as IS
+participant "Payment Service" as PS
+participant "Notification Service" as NS
+participant "Платежный шлюз" as PGW
+
+== Шаг 1. Создание заказа ==
+
+Buyer -> GW : POST /orders (состав, адрес, способ оплаты)
+GW -> OS : Создать заказ
+OS -> OS : Сохранить заказ со статусом "Создан"
+OS --> GW : 201 Created (orderId)
+GW --> Buyer : Заказ создан
+
+OS ->> K : **OrderCreated** (orderId, items, userId)
+
+== Шаг 2. Успешное резервирование ==
+
+K ->> IS : OrderCreated
+IS -> IS : Проверить наличие и зарезервировать товары
+IS ->> K : **ItemsReserved** (orderId, reservationId)
+
+K ->> OS : ItemsReserved
+OS -> OS : Обновить статус "Товары зарезервированы"
+
+== Шаг 3. Ошибка оплаты ==
+
+K ->> PS : ItemsReserved
+PS -> PGW : Списать средства
+PGW --> PS : Платеж отклонен (недостаточно средств)
+PS ->> K : **PaymentFailed** (orderId, reason)
+
+== Компенсация: снятие резерва и отмена заказа ==
+
+K ->> IS : PaymentFailed
+IS -> IS : Снять резерв товаров
+IS ->> K : **ItemsReleased** (orderId, reservationId)
+
+K ->> OS : PaymentFailed
+OS -> OS : Обновить статус "Ожидает отмены"
+
+K ->> OS : ItemsReleased
+OS -> OS : Обновить статус "Отменен"
+OS ->> K : **OrderCancelled** (orderId, reason: "Платеж отклонен")
+
+K ->> NS : PaymentFailed
+NS -> Buyer : Уведомление: "Платеж не прошел"
+
+K ->> NS : OrderCancelled
+NS -> Buyer : Уведомление: "Заказ отменен"
+
+@enduml

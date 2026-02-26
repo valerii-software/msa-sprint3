@@ -1,0 +1,37 @@
+@startuml
+title Saga оформления заказа - Ошибка резервирования товаров
+
+actor "Покупатель" as Buyer
+participant "API Gateway (NGINX)" as GW
+participant "Order Service" as OS
+participant "Kafka" as K
+participant "Inventory Service" as IS
+participant "Notification Service" as NS
+
+== Шаг 1. Создание заказа ==
+
+Buyer -> GW : POST /orders (состав, адрес, способ оплаты)
+GW -> OS : Создать заказ
+OS -> OS : Сохранить заказ со статусом "Создан"
+OS --> GW : 201 Created (orderId)
+GW --> Buyer : Заказ создан
+
+OS ->> K : **OrderCreated** (orderId, items, userId)
+
+== Шаг 2. Ошибка резервирования ==
+
+K ->> IS : OrderCreated
+IS -> IS : Проверить наличие товаров
+note right of IS : Товары недоступны в нужном количестве
+IS ->> K : **ItemsReservationFailed** (orderId, reason)
+
+== Компенсация: отмена заказа ==
+
+K ->> OS : ItemsReservationFailed
+OS -> OS : Обновить статус "Отменен"
+OS ->> K : **OrderCancelled** (orderId, reason: "Товары недоступны")
+
+K ->> NS : OrderCancelled
+NS -> Buyer : Уведомление: "Заказ отменен - товары недоступны"
+
+@enduml

@@ -1,0 +1,82 @@
+@startuml
+title Saga оформления заказа - Ошибка создания доставки
+
+actor "Покупатель" as Buyer
+participant "API Gateway (NGINX)" as GW
+participant "Order Service" as OS
+participant "Kafka" as K
+participant "Inventory Service" as IS
+participant "Payment Service" as PS
+participant "Delivery Service" as DS
+participant "Notification Service" as NS
+participant "Платежный шлющ" as PGW
+participant "Логистический провайдер" as LP
+
+== Шаг 1. Создание заказа ==
+
+Buyer -> GW : POST /orders (состав, адрес, способ оплаты)
+GW -> OS : Создать заказ
+OS -> OS : Сохранить заказ со статусом "Создан"
+OS --> GW : 201 Created (orderId)
+GW --> Buyer : Заказ создан
+
+OS ->> K : **OrderCreated** (orderId, items, userId)
+
+== Шаг 2. Успешное резервирование ==
+
+K ->> IS : OrderCreated
+IS -> IS : Проверить наличие и зарезервировтаь товары
+IS ->> K : **ItemsReserved** (orderId, reservationId)
+
+K ->> OS : ItemsReserved
+OS -> OS : Обновить статус "Товары зарезервированы"
+
+== Шаг 3. Успешная оплата ==
+
+K ->> PS : ItemsReserved
+PS -> PGW : Списать средства
+PGW --> PS : Платеж успешен
+PS -> PS : Сохранить транзакцию
+PS ->> K : **PaymentSucceeded** (orderId, transactionId)
+
+K ->> OS : PaymentSucceeded
+OS -> OS : Обновить статус "Оплачен"
+OS ->> K : **OrderConfirmed** (orderId)
+
+== Шаг 4. Ошибка создания доставки ==
+
+K ->> DS : OrderConfirmed
+DS -> LP : Создать заявку на доставку
+LP --> DS : Ошибка: сервис недоступен
+DS ->> K : **DeliveryCreationFailed** (orderId, reason)
+
+== Компенсация: возврат средств, снятие резерва, отмена заказа ==
+
+K ->> PS : DeliveryCreationFailed
+PS -> PS : Иницировать возврат
+PS ->> K : **RefundInitiated** (orderId, transactionId)
+PS -> PGW : Выполнить возврат
+PGW --> PS : Возврат успешен
+PS ->> K : **RefundSucceeded** (orderId, transactionId)
+
+K ->> IS : RefundSucceeded
+IS -> IS : Снять резевр товаров
+IS ->> K : **ItemsReleased** (orderId, reservationId)
+
+K ->> OS : DeliveryCreationFailed
+OS -> OS : Обновить статус "Ожидает возврата"
+
+K ->> OS : RefundSucceeded
+OS -> OS : Обновить статус "Средства возвращены"
+
+K ->> OS : ItemsReleased
+OS -> OS : Обновить статус "Отменен"
+OS ->> K : **OrderCancelled** (orderId, reason: "Невозможно оформить доставку")
+
+K ->> NS : RefundSucceeded
+NS -> Buyer : Уведомление: "Средства возвращены"
+
+K ->> NS : OrderCancelled
+NS -> Buyer : Уведомление: "Заказ отменен - проблема с доставкой"
+
+@enduml
