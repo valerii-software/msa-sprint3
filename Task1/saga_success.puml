@@ -1,0 +1,68 @@
+@startuml
+title Saga оформления заказа - Успешный сценарий
+
+actor "Покупатель" as Buyer
+participant "API Gateway (NGINX)" as GW
+participant "Order Service" as OS
+participant "Kafka" as K
+participant "Inventory Service" as IS
+participant "Payment Service" as PS
+participant "Delivery Service" as DS
+participant "Notification Service" as NS
+participant "Платежный шлюз" as PGW
+participant "Логистический провайдер" as LP
+
+== Шаг 1. Создание заказа ==
+
+Buyer -> GW : POST /orders (состав, адрес, способ оплаты)
+GW -> OS : Создать заказ
+OS -> OS : Сохранить заказ со статусом "Создан"
+OS --> GW : 201 Created (orderId)
+GW --> Buyer : Заказ создан
+
+OS ->> K : **OrderCreated** (orderId, items, userId)
+
+== Шаг 2. Резервирование товаров ==
+
+K ->> IS : OrderCreated
+IS -> IS : Проверить наличие и зарезервировать товары
+IS ->> K : **ItemsReserved** (orderId, reservationId)
+
+K ->> OS : ItemsReserved
+OS -> OS : Обновить статус "Товары зарезервированы"
+
+== Шаг 3. Оплата ==
+
+K ->> PS : ItemsReserved
+PS -> PGW : Списать средства
+PGW --> PS : Платеж успешен
+PS -> PS : Сохранить транзакцию
+PS ->> K : **PaymentSucceeded** (orderId, transactionId)
+
+K ->> OS : PaymentSucceeded
+OS -> OS : Обновить статус "Оплачен"
+OS ->> K : **OrderConfirmed** (orderId)
+
+K ->> NS : PaymentSucceeded
+NS -> Buyer : Уведомление: "Заказ оплачен"
+
+== Шаг 4. Оформление доставки ==
+
+K ->> DS : OrderConfirmed
+DS -> LP : Создать заявку на доставку
+LP --> DS : Заявка создана (trackNumber)
+DS -> DS : Сохранить данные доставки
+DS ->> K : **DeliveryRequested** (orderId, trackNumber)
+
+K ->> OS : DeliveryRequested
+OS -> OS : Обновить статус "Передан в доставку"
+
+K ->> NS : DeliveryRequested
+NS -> Buyer : Уведомление: "Заказ передан в доставку"
+NS -> Buyer : Трек-номер для отслеживания
+
+K ->> NS : OrderConfirmed
+NS -> Buyer : Уведомление: "Заказ подтвержден"
+NS --> Buyer : Уведомление продавцу: "Подготовьте товар к отправке"
+
+@enduml
